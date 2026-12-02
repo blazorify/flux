@@ -1,0 +1,21 @@
+@inherits FluxComponent
+
+<ul>
+	@foreach (var line in this.lines)
+	{
+		<li>@line.ProductID x@(line.Quantity)</li>
+	}
+</ul>
+
+@code {
+	private IEnumerable<CartLine> lines = [];
+
+	protected override void OnInitialized()
+	{
+		base.OnInitialized();
+		this.Subscribe<CartState>(state =>
+		{
+			this.lines = state.Lines;
+		});
+	}
+}

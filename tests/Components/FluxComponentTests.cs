@@ -91,4 +91,31 @@ public class FluxComponentTests : BunitContext {
 		cut1.WaitForAssertion(() => Assert.Equal(3, cut1.Instance.LastObservedCounter));
 		cut2.WaitForAssertion(() => Assert.Equal(3, cut2.Instance.LastObservedCounter));
 	}
+
+	/// <summary>
+	/// Renders a cart held as entities, then adds, re-adds and removes lines through the dispatcher.
+	/// </summary>
+	/// <remarks>
+	/// The shape of Website's cart page: each change shows in the markup, a line added again keeps its place
+	/// and only its quantity moves, and lines appear in the order they were added, not by key.
+	/// </remarks>
+	[Fact]
+	public async Task Dispatch_EntityChanges_RerendersLinesInInsertionOrder() {
+		var store = this.Services.GetRequiredService<IStore>();
+		var dispatcher = this.Services.GetRequiredService<IDispatcher>();
+		store.AddFeature<CartState>(new CartFeature());
+
+		var cut = this.Render<CartComponent>();
+		Assert.Empty(cut.FindAll("li"));
+
+		await cut.InvokeAsync(() => {
+			dispatcher.Dispatch(new CartActions.AddLine(9));
+			dispatcher.Dispatch(new CartActions.AddLine(2));
+			dispatcher.Dispatch(new CartActions.AddLine(9));
+		});
+		cut.WaitForAssertion(() => Assert.Equal(["9 x2", "2 x1"], cut.FindAll("li").Select(li => li.TextContent)));
+
+		await cut.InvokeAsync(() => dispatcher.Dispatch(new CartActions.RemoveLine(9)));
+		cut.WaitForAssertion(() => Assert.Equal(["2 x1"], cut.FindAll("li").Select(li => li.TextContent)));
+	}
 }
