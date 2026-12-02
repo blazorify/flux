@@ -12,6 +12,7 @@
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <RepositoryUrl>https://github.com/blazorify/flux</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
+    <PackageReleaseNotes>EntityState is immutable and can be read, and its entities no longer need a parameterless constructor. EntityAdapter, which had no usable members, is removed. IEntity is obsolete and is removed in 2.0.</PackageReleaseNotes>
     <Version>1.1.0</Version>
     <Authors>lambidu</Authors>
     <Company>Blazorify</Company>
