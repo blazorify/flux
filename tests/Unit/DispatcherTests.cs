@@ -194,6 +194,35 @@ public class DispatcherTests {
 		Assert.Equal(2, store.GetFeature<LogState>()!.State.Entries.Count);
 	}
 
+	/// <summary>
+	/// While one thread is applying actions, a dispatch from another thread queues its action and returns
+	/// before it is applied; the applying thread applies it next. Code that reads state right after Dispatch
+	/// can see the state before its own action when another circuit is dispatching at the same time.
+	/// </summary>
+	[Fact]
+	public void Dispatch_WhileAnotherThreadIsApplying_ReturnsBeforeTheActionIsApplied() {
+		var store = BuildStoreWithDispatcher(out var dispatcher);
+		using var inside = new ManualResetEventSlim();
+		using var release = new ManualResetEventSlim();
+		using var sub = store.Subscribe<TestState>(state => {
+			if (state.Counter == 1) {
+				inside.Set();
+				release.Wait(TimeSpan.FromSeconds(10));
+			}
+		});
+		var applying = new Thread(() => dispatcher.Dispatch(new TestActions.Increment())) { IsBackground = true };
+		applying.Start();
+		Assert.True(inside.Wait(TimeSpan.FromSeconds(10)));
+
+		dispatcher.Dispatch(new TestActions.IncrementBy(10));
+		var afterDispatch = store.GetFeature<TestState>()!.State.Counter;
+		release.Set();
+		Assert.True(applying.Join(TimeSpan.FromSeconds(10)));
+
+		Assert.Equal(1, afterDispatch);
+		Assert.Equal(11, store.GetFeature<TestState>()!.State.Counter);
+	}
+
 	// === Error recovery ===
 
 	[Fact]
