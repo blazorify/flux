@@ -39,3 +39,7 @@ dist/
 
 # Custom
 Properties/
+
+# This machine only
+.*/
+!.github/
