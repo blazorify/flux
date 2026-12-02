@@ -141,20 +141,20 @@ public class SelectorSubscribeTests {
 		store.AddFeature<TestState>(new TestFeature());
 		var selector = store.Select<TestState, int>(s => s.Counter);
 		var invocations = 0;
+		using var invoked = new SemaphoreSlim(0);
 
 		using var sub = store.Subscribe<TestState, int>(selector, async _ => {
 			await Task.Yield();
 			Interlocked.Increment(ref invocations);
+			invoked.Release();
 		});
-		// Drain the initial replay's fire-and-forget Task.
-		await Task.Delay(50);
-		var beforeDispatch = Volatile.Read(ref invocations);
-		Assert.InRange(beforeDispatch, 1, 1);
+		// The callback finishes on the thread pool after Subscribe returns; a fixed delay was too short on a loaded CI runner.
+		Assert.True(await invoked.WaitAsync(TimeSpan.FromSeconds(5)));
+		Assert.Equal(1, Volatile.Read(ref invocations));
 
 		dispatcher.Dispatch(new TestActions.Increment());
-		await Task.Delay(50);
-		var afterDispatch = Volatile.Read(ref invocations);
-		Assert.InRange(afterDispatch, 2, 2);
+		Assert.True(await invoked.WaitAsync(TimeSpan.FromSeconds(5)));
+		Assert.Equal(2, Volatile.Read(ref invocations));
 	}
 
 	[Fact]
