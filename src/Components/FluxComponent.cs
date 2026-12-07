@@ -87,6 +87,36 @@ namespace Blazorify.Flux.Components {
 			this.logger.LogDebug("[{stateType}] IDisposable registered for subscription (async)", typeof(TState));
 		}
 
+		/// <summary>
+		/// Subscribes the component to one value selected from a state, and re-renders it only when that
+		/// value changes.
+		/// </summary>
+		/// <param name="projector">Selects the value from the state; a number or other value type is compared by value, anything else by reference.</param>
+		/// <param name="callback">Receives the value now, and again each time it changes.</param>
+		protected void Subscribe<TState, TResult>(Func<TState, TResult> projector, Action<TResult> callback) where TState : class, new() {
+			ArgumentNullException.ThrowIfNull(projector);
+			ArgumentNullException.ThrowIfNull(callback);
+
+			var selector = this.store.Select(projector);
+			var disposable = this.store.Subscribe(selector, async value => {
+				if (this.disposed) {
+					return;
+				}
+
+				// Caught for the same reason as the state overloads: this lambda is async void, so a throw
+				// would be rethrown on the renderer's context and end the circuit.
+				try {
+					callback.Invoke(value);
+				} catch (Exception ex) {
+					this.logger.LogError(ex, "[{stateType}] User callback threw", typeof(TState));
+				}
+
+				await this.InvokeAsync(this.StateHasChanged);
+			});
+
+			this.disposables.Add(disposable);
+		}
+
 		protected void Dispatch<TAction>() where TAction : IAction, new() {
 			this.Dispatch(new TAction());
 		}

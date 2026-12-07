@@ -192,7 +192,7 @@ namespace Blazorify.Flux.Core {
 			// The first call (the replay, when the feature exists) always delivers because hasPrev is false.
 			return this.SubscribeRaw<TState>(state => {
 				var next = selector.Select(state);
-				if (!hasPrev || !ReferenceEquals(prev, next)) {
+				if (!hasPrev || !IsSame(prev, next)) {
 					prev = next;
 					hasPrev = true;
 					callback(next);
@@ -213,7 +213,7 @@ namespace Blazorify.Flux.Core {
 			return this.SubscribeRaw<TState>(
 				state => {
 					var next = selector.Select(state);
-					if (!hasPrev || !ReferenceEquals(prev, next)) {
+					if (!hasPrev || !IsSame(prev, next)) {
 						prev = next;
 						hasPrev = true;
 						this.ObserveCallback(callback(next), typeof(TState));
@@ -240,7 +240,7 @@ namespace Blazorify.Flux.Core {
 
 			return this.SubscribeComposed(selector, () => {
 				var next = selector.Select();
-				if (!hasPrev || !ReferenceEquals(prev, next)) {
+				if (!hasPrev || !IsSame(prev, next)) {
 					prev = next;
 					hasPrev = true;
 					callback(next);
@@ -262,7 +262,7 @@ namespace Blazorify.Flux.Core {
 			// reaches the Subscribe caller instead of being lost in an async-void state machine.
 			return this.SubscribeComposed(selector, () => {
 				var next = selector.Select();
-				if (!hasPrev || !ReferenceEquals(prev, next)) {
+				if (!hasPrev || !IsSame(prev, next)) {
 					prev = next;
 					hasPrev = true;
 					this.ObserveCallback(callback(next), typeof(TResult));
@@ -561,6 +561,22 @@ namespace Blazorify.Flux.Core {
 				TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
 				TaskScheduler.Default
 			);
+		}
+
+		/// <summary>
+		/// Whether a selected value is unchanged, so its subscriber need not be called.
+		/// </summary>
+		/// <remarks>
+		/// State objects and collections are replaced on every change, never mutated, so a reference is
+		/// compared. A number or other value type is boxed anew for each comparison and would never be the
+		/// same reference, so it is compared by value.
+		/// </remarks>
+		private static Boolean IsSame<TResult>(TResult? previous, TResult? next) {
+			if (typeof(TResult).IsValueType) {
+				return EqualityComparer<TResult?>.Default.Equals(previous, next);
+			}
+
+			return ReferenceEquals(previous, next);
 		}
 
 		/// <summary>
