@@ -45,63 +45,63 @@ public class SyncContextTests {
 		Assert.Contains(1, observed);
 	}
 
+	/// <summary>
+	/// A subscriber is notified on the context it subscribed from, whichever context dispatched. In Blazor
+	/// Server each circuit has its own renderer context, and notifications used to be posted to the
+	/// dispatching circuit's, so another circuit's thread ran this component's callback.
+	/// </summary>
 	[Fact]
-	public void Notify_WhenMultipleThreadsHaveDifferentContexts_RoutesPerDispatchTimeContext() {
-		IntegrationTestServices.BuildWithStore(out var store, out var dispatcher);
-		store.AddFeature<IntegrationTestState>(new IntegrationTestFeature());
-		using var sub = store.Subscribe<IntegrationTestState>(_ => { });
-
-		var ctxA = new RecordingSyncContext();
-		var ctxB = new RecordingSyncContext();
-
-		Parallel.Invoke(
-			() => {
-				SynchronizationContext.SetSynchronizationContext(ctxA);
-				try {
-					dispatcher.Dispatch(new IntegrationTestActions.Increment());
-				} finally {
-					SynchronizationContext.SetSynchronizationContext(null);
-				}
-			},
-			() => {
-				SynchronizationContext.SetSynchronizationContext(ctxB);
-				try {
-					dispatcher.Dispatch(new IntegrationTestActions.Increment());
-				} finally {
-					SynchronizationContext.SetSynchronizationContext(null);
-				}
-			}
-		);
-
-		Assert.NotEmpty(ctxA.Posts);
-		Assert.NotEmpty(ctxB.Posts);
-	}
-
-	[Fact]
-	public void Notify_WhenSyncContextChangesBetweenDispatches_ReadsFreshCurrentEachTime() {
+	public void Notify_WhenDispatchedFromAnotherContext_PostsToTheSubscribersOwnContext() {
 		ClearSyncContext();
 		IntegrationTestServices.BuildWithStore(out var store, out var dispatcher);
 		store.AddFeature<IntegrationTestState>(new IntegrationTestFeature());
-		using var sub = store.Subscribe<IntegrationTestState>(_ => { });
+		var own = new RecordingSyncContext();
+		var other = new RecordingSyncContext();
+		var observed = new List<int>();
 
-		var ctxBefore = new RecordingSyncContext();
-		var ctxAfter = new RecordingSyncContext();
+		SynchronizationContext.SetSynchronizationContext(own);
+		IDisposable sub;
+		try {
+			sub = store.Subscribe<IntegrationTestState>(s => observed.Add(s.Counter));
+		} finally {
+			SynchronizationContext.SetSynchronizationContext(null);
+		}
 
-		SynchronizationContext.SetSynchronizationContext(ctxBefore);
+		using (sub) {
+			var dispatching = new Thread(() => {
+				SynchronizationContext.SetSynchronizationContext(other);
+				dispatcher.Dispatch(new IntegrationTestActions.Increment());
+			});
+			dispatching.Start();
+			dispatching.Join();
+		}
+
+		Assert.Single(own.Posts);
+		Assert.Empty(other.Posts);
+		Assert.Equal(new[] { 0, 1 }, observed);
+	}
+
+	/// <summary>
+	/// A subscriber with no context, such as a hosted service, is called inline even when the dispatching
+	/// thread has one: posting it to a circuit's renderer would make that circuit run someone else's code.
+	/// </summary>
+	[Fact]
+	public void Notify_WhenSubscribedWithoutContext_InvokesInlineFromAContext() {
+		ClearSyncContext();
+		IntegrationTestServices.BuildWithStore(out var store, out var dispatcher);
+		store.AddFeature<IntegrationTestState>(new IntegrationTestFeature());
+		var observed = new List<int>();
+		using var sub = store.Subscribe<IntegrationTestState>(s => observed.Add(s.Counter));
+		var dispatching = new RecordingSyncContext();
+
+		SynchronizationContext.SetSynchronizationContext(dispatching);
 		try {
 			dispatcher.Dispatch(new IntegrationTestActions.Increment());
 		} finally {
 			SynchronizationContext.SetSynchronizationContext(null);
 		}
 
-		SynchronizationContext.SetSynchronizationContext(ctxAfter);
-		try {
-			dispatcher.Dispatch(new IntegrationTestActions.Increment());
-		} finally {
-			SynchronizationContext.SetSynchronizationContext(null);
-		}
-
-		Assert.NotEmpty(ctxBefore.Posts);
-		Assert.NotEmpty(ctxAfter.Posts);
+		Assert.Empty(dispatching.Posts);
+		Assert.Equal(new[] { 0, 1 }, observed);
 	}
 }

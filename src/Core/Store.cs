@@ -20,6 +20,10 @@ namespace Blazorify.Flux.Core {
 
 		private Boolean isInitialized = false;
 
+		// Guards the feature, reducer and effect registrations: circuits starting at once all initialize the
+		// one store, and used to build every feature several times over plain dictionaries.
+		private readonly Lock registration = new();
+
 		private readonly Dictionary<Type, Object> features = [];
 		private readonly Dictionary<Type, Action<IAction>> reducers = [];
 		private readonly Dictionary<Type, Func<IAction, Task>> effects = [];
@@ -42,70 +46,76 @@ namespace Blazorify.Flux.Core {
 		}
 
 		public void Initialize() {
-			if (this.isInitialized) {
-				return;
-			}
-
-			var featureTypes = this.optionsAccessor.Value.Assemblies
-				.SelectMany(assembly => assembly.GetTypes())
-				.Where(type => type.BaseType is { IsGenericType: true } && type.BaseType.GetGenericTypeDefinition() == typeof(Feature<>));
-
-			this.logger.LogDebug("Discovered {count} features: {features}", featureTypes.Count(), String.Join(";", featureTypes.Select(m => m.Name)));
-
-			// Reflect once outside the loop, close + invoke per feature
-			var addFeatureOpenGeneric = typeof(Store)
-				.GetMethod(nameof(this.AddFeature), BindingFlags.Instance | BindingFlags.Public)!;
-
-			foreach (var featureType in featureTypes) {
-				try {
-					this.logger.LogDebug("Instantiating feature: {featureType}", featureType);
-					var feature = ActivatorUtilities.CreateInstance(this.serviceProvider, featureType);
-
-					var stateType = featureType.BaseType!.GetGenericArguments()[0];
-					var addFeatureClosedGeneric = addFeatureOpenGeneric.MakeGenericMethod(stateType);
-
-					this.logger.LogDebug("Registering feature: {featureType}", featureType);
-					addFeatureClosedGeneric.Invoke(this, [feature]);
-					this.logger.LogDebug("Registered feature: {featureType}", featureType);
-				} catch (Exception ex) {
-					// Catches throws from CreateInstance / MakeGenericMethod AND TargetInvocationException from Invoke.
-					this.logger.LogError(ex, "Failed to initialize feature '{featureType}'", featureType);
+			lock (this.registration) {
+				if (this.isInitialized) {
+					return;
 				}
-			}
 
-			this.isInitialized = true;
+				var featureTypes = this.optionsAccessor.Value.Assemblies
+					.SelectMany(assembly => assembly.GetTypes())
+					.Where(type => type.BaseType is { IsGenericType: true } && type.BaseType.GetGenericTypeDefinition() == typeof(Feature<>));
+
+				this.logger.LogDebug("Discovered {count} features: {features}", featureTypes.Count(), String.Join(";", featureTypes.Select(m => m.Name)));
+
+				// Reflect once outside the loop, close + invoke per feature
+				var addFeatureOpenGeneric = typeof(Store)
+					.GetMethod(nameof(this.AddFeature), BindingFlags.Instance | BindingFlags.Public)!;
+
+				foreach (var featureType in featureTypes) {
+					try {
+						this.logger.LogDebug("Instantiating feature: {featureType}", featureType);
+						var feature = ActivatorUtilities.CreateInstance(this.serviceProvider, featureType);
+
+						var stateType = featureType.BaseType!.GetGenericArguments()[0];
+						var addFeatureClosedGeneric = addFeatureOpenGeneric.MakeGenericMethod(stateType);
+
+						this.logger.LogDebug("Registering feature: {featureType}", featureType);
+						addFeatureClosedGeneric.Invoke(this, [feature]);
+						this.logger.LogDebug("Registered feature: {featureType}", featureType);
+					} catch (Exception ex) {
+						// Catches throws from CreateInstance / MakeGenericMethod AND TargetInvocationException from Invoke.
+						this.logger.LogError(ex, "Failed to initialize feature '{featureType}'", featureType);
+					}
+				}
+
+				this.isInitialized = true;
+			}
 		}
 
 		public void AddFeature<TState>(IFeature<TState> feature) where TState : class, new() {
 			ArgumentNullException.ThrowIfNull(feature);
 
-			this.logger.LogDebug("Add feature: {featureType}", typeof(TState));
-			if (!this.features.TryAdd(typeof(TState), feature)) {
-				this.logger.LogDebug("Failed to add feature: {featureType}", typeof(TState));
-				return;
+			lock (this.registration) {
+				this.logger.LogDebug("Add feature: {featureType}", typeof(TState));
+				if (!this.features.TryAdd(typeof(TState), feature)) {
+					this.logger.LogDebug("Failed to add feature: {featureType}", typeof(TState));
+					return;
+				}
+
+				this.logger.LogDebug("Registering {featureType} feature reducers", typeof(TState));
+				// Subscribers are handed the feature's state as it is when they are called, not the snapshot
+				// this reduce produced: two dispatches racing on different threads could otherwise announce
+				// their snapshots in the opposite order and leave a subscriber holding the older one.
+				this.reducers[typeof(TState)] = (action) => {
+					feature.Reduce(action, _ => {
+						this.NotifySubscribers(feature);
+					});
+				};
+
+				this.logger.LogDebug("Registering {featureType} feature effects", typeof(TState));
+				this.effects[typeof(TState)] = (action) => {
+					var dispatcher = this.serviceProvider.GetRequiredService<IDispatcher>();
+
+					return feature.Effect(dispatcher, action);
+				};
 			}
-
-			this.logger.LogDebug("Registering {featureType} feature reducers", typeof(TState));
-			// Subscribers are handed the feature's state as it is when they are called, not the snapshot
-			// this reduce produced: two dispatches racing on different threads could otherwise announce
-			// their snapshots in the opposite order and leave a subscriber holding the older one.
-			this.reducers[typeof(TState)] = (action) => {
-				feature.Reduce(action, _ => {
-					this.NotifySubscribers(feature);
-				});
-			};
-
-			this.logger.LogDebug("Registering {featureType} feature effects", typeof(TState));
-			this.effects[typeof(TState)] = (action) => {
-				var dispatcher = this.serviceProvider.GetRequiredService<IDispatcher>();
-
-				return feature.Effect(dispatcher, action);
-			};
 		}
 
 		public IFeature<TState>? GetFeature<TState>() where TState : class, new() {
-			if (this.features.TryGetValue(typeof(TState), out var feature)) {
-				return (IFeature<TState>)feature;
+			lock (this.registration) {
+				if (this.features.TryGetValue(typeof(TState), out var feature)) {
+					return (IFeature<TState>)feature;
+				}
 			}
 
 			return null;
@@ -122,7 +132,7 @@ namespace Blazorify.Flux.Core {
 		/// </remarks>
 		private IDisposable SubscribeRaw<TState>(Action<TState> wrapper, Action<TState>? replay = null, Object? gate = null) where TState : class, new() {
 			var stateType = typeof(TState);
-			var entry = new SubscriberEntry(wrapper, gate ?? new Object());
+			var entry = new SubscriberEntry(wrapper, gate ?? new Object(), SynchronizationContext.Current);
 
 			lock (this.subscribers) {
 				if (!this.subscribers.TryGetValue(stateType, out var list)) {
@@ -200,22 +210,20 @@ namespace Blazorify.Flux.Core {
 			TResult? prev = default;
 			var hasPrev = false;
 
-			// Async-void at the Action<TState> boundary; Store-side does not try/catch the user Task — FluxComponent owns that boundary.
 			return this.SubscribeRaw<TState>(
-				async state => {
+				state => {
 					var next = selector.Select(state);
 					if (!hasPrev || !ReferenceEquals(prev, next)) {
 						prev = next;
 						hasPrev = true;
-						await callback(next);
+						this.ObserveCallback(callback(next), typeof(TState));
 					}
 				},
 				replay: state => {
 					var initial = selector.Select(state);
 					prev = initial;
 					hasPrev = true;
-					// Initial replay is fire-and-forget to match the sync overload's "replay invokes immediately" contract.
-					_ = callback(initial);
+					this.ObserveCallback(callback(initial), typeof(TState));
 				}
 			);
 		}
@@ -257,7 +265,7 @@ namespace Blazorify.Flux.Core {
 				if (!hasPrev || !ReferenceEquals(prev, next)) {
 					prev = next;
 					hasPrev = true;
-					_ = callback(next);
+					this.ObserveCallback(callback(next), typeof(TResult));
 				}
 			});
 		}
@@ -440,9 +448,6 @@ namespace Blazorify.Flux.Core {
 		private void NotifySubscribers<TState>(IFeature<TState> feature) where TState : class, new() {
 			var stateType = typeof(TState);
 
-			// Read the ambient context once per call, before the lock — it's a thread-local read.
-			var current = SynchronizationContext.Current;
-
 			// Snapshot under the lock and call out after it. Calling subscribers while holding the lock let a
 			// subscriber that (un)subscribes on the same thread — a render mounting or removing a component —
 			// modify the list mid-loop ("Collection was modified"), and every later subscriber missed the change.
@@ -456,10 +461,12 @@ namespace Blazorify.Flux.Core {
 				snapshot = [.. list];
 			}
 
+			// Each subscriber is notified on the context it subscribed from. The dispatching thread may belong to
+			// another circuit, whose renderer must not run this subscriber's code.
 			foreach (var entry in snapshot) {
-				if (current != null) {
+				if (entry.Context is not null) {
 					this.logger.LogDebug("Notifying subscriber for '{StateType}' via SynchronizationContext.", stateType.FullName);
-					current.Post(_ => this.Deliver(entry, feature), null);
+					entry.Context.Post(_ => this.Deliver(entry, feature), null);
 				} else {
 					this.logger.LogDebug("Notifying subscriber for '{StateType}' directly (no SynchronizationContext).", stateType.FullName);
 					this.Deliver(entry, feature);
@@ -502,11 +509,19 @@ namespace Blazorify.Flux.Core {
 		}
 
 		void IStore.ProcessAction(IAction action) {
-			foreach (var (stateType, reduce) in this.reducers) {
+			KeyValuePair<Type, Action<IAction>>[] reducers;
+			KeyValuePair<Type, Func<IAction, Task>>[] effects;
+
+			lock (this.registration) {
+				reducers = [.. this.reducers];
+				effects = [.. this.effects];
+			}
+
+			foreach (var (stateType, reduce) in reducers) {
 				reduce(action);
 			}
 
-			foreach (var (stateType, effect) in this.effects) {
+			foreach (var (stateType, effect) in effects) {
 				this.RunEffect(stateType, effect, action);
 			}
 		}
@@ -548,6 +563,30 @@ namespace Blazorify.Flux.Core {
 			);
 		}
 
+		/// <summary>
+		/// Logs the failure of an async subscriber callback the store does not wait for.
+		/// </summary>
+		/// <remarks>
+		/// The callback used to be awaited in an async void lambda, so a failure after its first await reached
+		/// the thread pool and ended the process; on the first value it was discarded unseen.
+		/// </remarks>
+		private void ObserveCallback(Task task, Type subscribedType) {
+			_ = task.ContinueWith(
+				static (completed, state) => {
+					var (store, subscribedType) = ((Store, Type))state!;
+					var failure = completed.Exception!.InnerExceptions.Count == 1
+						? completed.Exception.InnerExceptions[0]
+						: completed.Exception;
+
+					store.logger.LogError(failure, "An async subscriber to '{SubscribedType}' failed.", subscribedType.FullName);
+				},
+				(this, subscribedType),
+				CancellationToken.None,
+				TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+				TaskScheduler.Default
+			);
+		}
+
 		private void LogEffectFailure(Exception exception, Type stateType, IAction action) {
 			var failure = exception is AggregateException { InnerExceptions.Count: 1 } aggregate
 				? aggregate.InnerExceptions[0]
@@ -563,12 +602,16 @@ namespace Blazorify.Flux.Core {
 		private sealed class SubscriberEntry {
 			private volatile Boolean isActive = true;
 
-			public SubscriberEntry(Delegate callback, Object gate) {
+			public SubscriberEntry(Delegate callback, Object gate, SynchronizationContext? context) {
 				this.Callback = callback;
 				this.Gate = gate;
+				this.Context = context;
 			}
 
 			public Delegate Callback { get; }
+
+			// The context the subscriber subscribed from: its circuit's renderer in Blazor Server, or none.
+			public SynchronizationContext? Context { get; }
 
 			// A Monitor (reentrant): a subscriber that dispatches inline is delivered to again on the same thread.
 			public Object Gate { get; }
