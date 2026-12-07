@@ -1,9 +1,7 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Blazorify.Flux.Interfaces;
@@ -29,8 +27,6 @@ namespace Blazorify.Flux.Core {
 		private readonly Dictionary<Type, Func<IAction, Task>> effects = [];
 
 		private readonly Dictionary<Type, List<SubscriberEntry>> subscribers = [];
-
-		private readonly ConcurrentDictionary<ParameterizedSelectorKey, Object> parameterizedCache = new();
 
 		private static readonly MethodInfo subscribeSliceOpenGeneric = typeof(Store)
 			.GetMethod(nameof(SubscribeSlice), BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -192,7 +188,7 @@ namespace Blazorify.Flux.Core {
 			// The first call (the replay, when the feature exists) always delivers because hasPrev is false.
 			return this.SubscribeRaw<TState>(state => {
 				var next = selector.Select(state);
-				if (!hasPrev || !ReferenceEquals(prev, next)) {
+				if (!hasPrev || !IsSame(prev, next)) {
 					prev = next;
 					hasPrev = true;
 					callback(next);
@@ -213,7 +209,7 @@ namespace Blazorify.Flux.Core {
 			return this.SubscribeRaw<TState>(
 				state => {
 					var next = selector.Select(state);
-					if (!hasPrev || !ReferenceEquals(prev, next)) {
+					if (!hasPrev || !IsSame(prev, next)) {
 						prev = next;
 						hasPrev = true;
 						this.ObserveCallback(callback(next), typeof(TState));
@@ -240,7 +236,7 @@ namespace Blazorify.Flux.Core {
 
 			return this.SubscribeComposed(selector, () => {
 				var next = selector.Select();
-				if (!hasPrev || !ReferenceEquals(prev, next)) {
+				if (!hasPrev || !IsSame(prev, next)) {
 					prev = next;
 					hasPrev = true;
 					callback(next);
@@ -262,7 +258,7 @@ namespace Blazorify.Flux.Core {
 			// reaches the Subscribe caller instead of being lost in an async-void state machine.
 			return this.SubscribeComposed(selector, () => {
 				var next = selector.Select();
-				if (!hasPrev || !ReferenceEquals(prev, next)) {
+				if (!hasPrev || !IsSame(prev, next)) {
 					prev = next;
 					hasPrev = true;
 					this.ObserveCallback(callback(next), typeof(TResult));
@@ -335,13 +331,29 @@ namespace Blazorify.Flux.Core {
 			return new MemoizedSelector<TState, TResult>(projector, inputComparer, outputComparer);
 		}
 
+		/// <summary>
+		/// Creates a selector that projects a state with an argument.
+		/// </summary>
+		/// <remarks>
+		/// Every call returns a new selector, kept by whoever subscribes with it. The store used to cache one
+		/// per projector and argument, and a lambda capturing a local added an entry on every call that was
+		/// never dropped.
+		/// </remarks>
 		public ISelector<TState, TResult> Select<TState, TArg, TResult>(
 			Func<TState, TArg, TResult> projector,
 			TArg arg
 		) where TState : class, new() {
-			return this.Select<TState, TArg, TResult>(projector, arg, EqualityComparer<TArg>.Default);
+			ArgumentNullException.ThrowIfNull(projector);
+
+			return new MemoizedSelector<TState, TResult>(
+				state => projector(state, arg),
+				ReferenceEqualityComparer.Instance,
+				EqualityComparer<TResult>.Default
+			);
 		}
 
+		/// <inheritdoc />
+		[Obsolete("The argument comparer is no longer used. Call Select(projector, arg); this overload is removed in 2.0.")]
 		public ISelector<TState, TResult> Select<TState, TArg, TResult>(
 			Func<TState, TArg, TResult> projector,
 			TArg arg,
@@ -350,24 +362,7 @@ namespace Blazorify.Flux.Core {
 			ArgumentNullException.ThrowIfNull(projector);
 			ArgumentNullException.ThrowIfNull(argComparer);
 
-			// MethodHandle.Value is a stable runtime token; Delegate.GetHashCode hashes only the delegate type and would collapse the cache to one bucket.
-			var key = new ParameterizedSelectorKey(
-				projector.Method.MethodHandle,
-				projector.Target,
-				arg,
-				argComparer,
-				new ErasedComparer<TArg>(argComparer)
-			);
-
-			return (ISelector<TState, TResult>)this.parameterizedCache.GetOrAdd(
-				key,
-				static (k, ctx) => new MemoizedSelector<TState, TResult>(
-					state => ctx.projector(state, ctx.arg),
-					ReferenceEqualityComparer.Instance,
-					EqualityComparer<TResult>.Default
-				),
-				(projector, arg)
-			);
+			return this.Select<TState, TArg, TResult>(projector, arg);
 		}
 
 		public IComposedSelector<TResult> Select<TState1, TState2, TInput1, TInput2, TResult>(
@@ -383,66 +378,6 @@ namespace Blazorify.Flux.Core {
 			return new ComposedSelector<TState1, TState2, TInput1, TInput2, TResult>(
 				this, selectorA, selectorB, combiner
 			);
-		}
-
-		internal readonly struct ParameterizedSelectorKey : IEquatable<ParameterizedSelectorKey> {
-			private readonly RuntimeMethodHandle projectorMethod;
-			private readonly Object? projectorTarget;
-			private readonly Object? arg;
-			// Compared by reference: two distinct comparer instances produce distinct cache slots even when functionally equivalent.
-			private readonly Object argComparerIdentity;
-			private readonly IEqualityComparer<Object?> argEqualityDispatch;
-			private readonly Int32 hashCode;
-
-			public ParameterizedSelectorKey(
-				RuntimeMethodHandle projectorMethod,
-				Object? projectorTarget,
-				Object? arg,
-				Object argComparerIdentity,
-				IEqualityComparer<Object?> argEqualityDispatch
-			) {
-				this.projectorMethod = projectorMethod;
-				this.projectorTarget = projectorTarget;
-				this.arg = arg;
-				this.argComparerIdentity = argComparerIdentity;
-				this.argEqualityDispatch = argEqualityDispatch;
-				this.hashCode = HashCode.Combine(
-					projectorMethod.Value,
-					RuntimeHelpers.GetHashCode(projectorTarget!),
-					RuntimeHelpers.GetHashCode(argComparerIdentity),
-					argEqualityDispatch.GetHashCode(arg)
-				);
-			}
-
-			public Boolean Equals(ParameterizedSelectorKey other) =>
-				this.projectorMethod.Value == other.projectorMethod.Value
-				&& ReferenceEquals(this.projectorTarget, other.projectorTarget)
-				&& ReferenceEquals(this.argComparerIdentity, other.argComparerIdentity)
-				&& this.argEqualityDispatch.Equals(this.arg, other.arg);
-
-			public override Boolean Equals(Object? obj) => obj is ParameterizedSelectorKey other && this.Equals(other);
-
-			public override Int32 GetHashCode() => this.hashCode;
-		}
-
-		internal sealed class ErasedComparer<T> : IEqualityComparer<Object?> {
-			private readonly IEqualityComparer<T> inner;
-
-			public ErasedComparer(IEqualityComparer<T> inner) {
-				this.inner = inner;
-			}
-
-			public new Boolean Equals(Object? x, Object? y) {
-				if (x is null && y is null) {
-					return true;
-				}
-				if (x is null || y is null) {
-					return false;
-				}
-				return this.inner.Equals((T)x, (T)y);
-			}
-
-			public Int32 GetHashCode(Object? obj) => obj is null ? 0 : this.inner.GetHashCode((T)obj);
 		}
 
 		private void NotifySubscribers<TState>(IFeature<TState> feature) where TState : class, new() {
@@ -561,6 +496,22 @@ namespace Blazorify.Flux.Core {
 				TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
 				TaskScheduler.Default
 			);
+		}
+
+		/// <summary>
+		/// Whether a selected value is unchanged, so its subscriber need not be called.
+		/// </summary>
+		/// <remarks>
+		/// State objects and collections are replaced on every change, never mutated, so a reference is
+		/// compared. A number or other value type is boxed anew for each comparison and would never be the
+		/// same reference, so it is compared by value.
+		/// </remarks>
+		private static Boolean IsSame<TResult>(TResult? previous, TResult? next) {
+			if (typeof(TResult).IsValueType) {
+				return EqualityComparer<TResult?>.Default.Equals(previous, next);
+			}
+
+			return ReferenceEquals(previous, next);
 		}
 
 		/// <summary>

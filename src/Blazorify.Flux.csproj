@@ -12,7 +12,7 @@
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <RepositoryUrl>https://github.com/blazorify/flux</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageReleaseNotes>Actions are applied in the order they were dispatched; when another thread is already applying actions, Dispatch queues the action and returns. Subscribers that dispatch on several threads no longer wait on each other forever. Each subscriber is notified on the SynchronizationContext it subscribed from, not the dispatching thread's. Circuits initializing the store at once build each feature once. A failing async selector callback is logged instead of ending the process.</PackageReleaseNotes>
+    <PackageReleaseNotes>Actions are applied in the order they were dispatched; when another thread is already applying actions, Dispatch queues the action and returns. Subscribers that dispatch on several threads no longer wait on each other forever. Each subscriber is notified on the SynchronizationContext it subscribed from, not the dispatching thread's. Circuits initializing the store at once build each feature once. A failing async selector callback is logged instead of ending the process. A selected number or other value type notifies only when it changes. FluxComponent.Subscribe takes a projection, and the component re-renders only when the projected value changes. Select(projector, arg) returns a new selector on each call instead of caching one per call for the life of the store; the overload taking an argument comparer is obsolete and is removed in 2.0.</PackageReleaseNotes>
     <Version>1.2.0</Version>
     <Authors>lambidu</Authors>
     <Company>Blazorify</Company>

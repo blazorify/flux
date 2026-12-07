@@ -118,4 +118,28 @@ public class FluxComponentTests : BunitContext {
 		await cut.InvokeAsync(() => dispatcher.Dispatch(new CartActions.RemoveLine(9)));
 		cut.WaitForAssertion(() => Assert.Equal(["2 x1"], cut.FindAll("li").Select(li => li.TextContent)));
 	}
+
+	/// <summary>
+	/// A component selects one number from its state; other parts of that state change, then the number does.
+	/// It must render once, for the number. Without a selector, every subscriber re-rendered on any change to
+	/// the state it subscribed to.
+	/// </summary>
+	[Fact]
+	public async Task Dispatch_SelectedValueUnchanged_DoesNotRerender() {
+		var store = this.Services.GetRequiredService<IStore>();
+		var dispatcher = this.Services.GetRequiredService<IDispatcher>();
+		store.AddFeature<ComponentTestState>(new ComponentTestFeature());
+
+		var cut = this.Render<SelectedCounterComponent>();
+		var rendersBefore = cut.RenderCount;
+
+		await cut.InvokeAsync(() => {
+			dispatcher.Dispatch(new ComponentTestActions.SetName("first"));
+			dispatcher.Dispatch(new ComponentTestActions.SetName("second"));
+			dispatcher.Dispatch(new ComponentTestActions.Increment());
+		});
+
+		cut.WaitForAssertion(() => Assert.Equal("1", cut.Find("[data-testid=counter]").TextContent));
+		Assert.Equal(rendersBefore + 1, cut.RenderCount);
+	}
 }
