@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Blazorify.Flux.Interfaces;
+using Blazorify.Flux.Keyed;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.Logging;
 
 namespace Blazorify.Flux.Components {
 	public partial class FluxComponent : ComponentBase, IAsyncDisposable {
 		private readonly List<IDisposable> disposables = [];
+		private readonly List<IEntrySubscription> entrySubscriptions = [];
 
 		private Boolean disposed;
 
@@ -117,6 +119,90 @@ namespace Blazorify.Flux.Components {
 			this.disposables.Add(disposable);
 		}
 
+		/// <summary>
+		/// Subscribes the component to one entry of a <see cref="KeyedFeature{TEntry}"/>, which is loaded when
+		/// no other component has done so yet, and re-renders it each time that entry changes.
+		/// </summary>
+		/// <remarks>
+		/// The key is asked for again whenever the component's parameters are set, so a page that Blazor reuses
+		/// for another address moves to the other entry.
+		///
+		/// Every visitor shares the store. Take a user's ID from the signed-in user, never from a parameter.
+		/// </remarks>
+		/// <typeparam name="TEntry">The type of the entry.</typeparam>
+		/// <param name="key">Adds the parts to a started key; returns null while there is nothing to show.</param>
+		/// <param name="callback">Receives the entry now, loading at first, and again each time it changes.</param>
+		/// <example>
+		/// <code>
+		/// this.Subscribe&lt;Order&gt;(key =&gt; {
+		/// 	return key.ByUser(this.userID).ByID(this.OrderID);
+		/// }, entry =&gt; { this.order = entry; });
+		/// </code>
+		/// </example>
+		protected void Subscribe<TEntry>(Func<Key<TEntry>, Key<TEntry>?> key, Action<Entry<TEntry>> callback) where TEntry : class {
+			ArgumentNullException.ThrowIfNull(key);
+			ArgumentNullException.ThrowIfNull(callback);
+
+			// A component may get here after it awaited something and was disposed meanwhile; nothing would ever
+			// release the entry again.
+			if (this.disposed) {
+				return;
+			}
+
+			async void Deliver(Entry<TEntry> entry) {
+				if (this.disposed) {
+					return;
+				}
+
+				// Caught for the same reason as the state overloads: this method is async void, so a throw would
+				// be rethrown on the renderer's context and end the circuit.
+				try {
+					callback.Invoke(entry);
+				} catch (Exception ex) {
+					this.logger.LogError(ex, "[{entryType}] User callback threw", typeof(TEntry));
+				}
+
+				await this.InvokeAsync(this.StateHasChanged);
+			}
+
+			if (this.store.GetFeature<KeyedState<TEntry>>() is null) {
+				var failure = new InvalidOperationException($"No KeyedFeature<{typeof(TEntry)}> is registered. Check that the store was initialized first, and that the feature's assembly is among the scanned ones.");
+
+				this.logger.LogError(failure, "[{entryType}] Subscribing to an entry failed", typeof(TEntry));
+				Deliver(new Entry<TEntry>(null, false, failure));
+				return;
+			}
+
+			var subscription = new EntrySubscription<TEntry>(this.store, this.dispatcher, key, Deliver);
+
+			this.disposables.Add(subscription);
+			this.entrySubscriptions.Add(subscription);
+			subscription.Refresh();
+		}
+
+		/// <inheritdoc />
+		public override Task SetParametersAsync(ParameterView parameters) {
+			var task = base.SetParametersAsync(parameters);
+
+			// Before the first await, while the render is still queued: the page then never shows the previous
+			// entry under its new address.
+			this.RefreshEntries();
+
+			return task.IsCompletedSuccessfully ? task : this.RefreshEntriesAfter(task);
+		}
+
+		private async Task RefreshEntriesAfter(Task task) {
+			await task;
+
+			this.RefreshEntries();
+		}
+
+		private void RefreshEntries() {
+			foreach (var subscription in this.entrySubscriptions.ToArray()) {
+				subscription.Refresh();
+			}
+		}
+
 		protected void Dispatch<TAction>() where TAction : IAction, new() {
 			this.Dispatch(new TAction());
 		}
@@ -167,6 +253,7 @@ namespace Blazorify.Flux.Components {
 			this.logger.LogDebug("Disposed {count} subscriptions", this.disposables.Count);
 
 			this.disposables.Clear();
+			this.entrySubscriptions.Clear();
 
 			this.logger.LogDebug("Disposables list has been cleared");
 
