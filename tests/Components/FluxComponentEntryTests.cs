@@ -102,11 +102,18 @@ public class FluxComponentEntryTests : BunitContext {
 		this.orders.Return(1, "new");
 		page.WaitForAssertion(() => Assert.Equal("order 1 new", page.Find("p").TextContent));
 
+		// bUnit does not dispose a component that is still rendering, so the render ends first.
+		await page.InvokeAsync(() => { });
 		await this.DisposeComponentsAsync();
 		Assert.False(((Store)this.Store).HasSubscriberEntry(typeof(KeyedState<Order>)));
 
-		this.clock.Advance(TimeSpan.FromMinutes(1));
-		Assert.Equal(0, this.orders.State.Count);
+		// The thread that brought the order may still be the one to apply the release, so the wait may not have
+		// begun at the first try.
+		Assert.True(SpinWait.SpinUntil(() => {
+			this.clock.Advance(TimeSpan.FromMinutes(1));
+
+			return this.orders.State.Count == 0;
+		}, TimeSpan.FromSeconds(10)));
 	}
 
 	/// <summary>

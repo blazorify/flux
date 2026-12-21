@@ -400,6 +400,22 @@ public class KeyedFeatureTests {
 	}
 
 	/// <summary>
+	/// The minute ends just as a visitor comes back: the clock's action is already queued behind theirs when
+	/// the wait is called off. It must not take the entry from under them.
+	/// </summary>
+	[Fact]
+	public void Expire_QueuedBehindAReturn_KeepsTheEntry() {
+		var key = Key.For<Order>().ByID(1);
+		var left = new KeyedState<Order>().Enter(key).Leave(key);
+		var expiry = Assert.Single(left.Work.OfType<KeyedWork<Order>.StartExpiry>());
+
+		var state = left.Enter(key).Expire(key, expiry.IdleID);
+
+		Assert.Equal(1, state.Count);
+		Assert.Equal(0, left.Expire(key, expiry.IdleID).Count);
+	}
+
+	/// <summary>
 	/// Everyone left a minute ago: the order is dropped, and the next visitor reads it again.
 	/// </summary>
 	[Fact]

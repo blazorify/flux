@@ -100,7 +100,9 @@ public class KeyTests {
 	/// </summary>
 	[Fact]
 	public void By_NameAlreadyThere_Throws() {
-		Assert.Throws<ArgumentException>(() => Key.For<Order>().ByUser(1).By("user", 2));
+		var exception = Assert.Throws<ArgumentException>(() => Key.For<Order>().ByUser(1).By("user", 2));
+
+		Assert.Contains("already has a part named 'user'", exception.Message);
 	}
 
 	/// <summary>
