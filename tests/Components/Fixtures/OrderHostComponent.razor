@@ -1,0 +1,17 @@
+@* Stands for the router, which renders the page again with another number. *@
+<OrderComponent OrderID="this.OrderID" User="this.user" />
+
+@code {
+	private Task<Guid?> user = Task.FromResult<Guid?>(null);
+
+	[Parameter]
+	public int OrderID { get; set; }
+
+	[Parameter]
+	public Guid UserID { get; set; }
+
+	protected override void OnParametersSet()
+	{
+		this.user = Task.FromResult<Guid?>(this.UserID);
+	}
+}

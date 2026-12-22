@@ -1,5 +1,6 @@
 using Blazorify.Flux.Core;
 using Blazorify.Flux.Interfaces;
+using Blazorify.Flux.Keyed;
 using Blazorify.Flux.Tests.Integration.Fixtures;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -60,6 +61,21 @@ public class FeatureDiscoveryTests {
 		store.Initialize();
 
 		Assert.Same(featureAfterFirst, store.GetFeature<DiscoverableState>());
+	}
+
+	/// <summary>
+	/// An app declares a keyed collection the way it declares a feature; the scan must find it too, although it
+	/// does not derive from Feature directly.
+	/// </summary>
+	[Fact]
+	public void Initialize_KeyedFeatureInScannedAssembly_RegistersIt() {
+		ClearSyncContext();
+		using var sp = BuildProvider();
+		var store = sp.GetRequiredService<IStore>();
+
+		store.Initialize();
+
+		Assert.IsType<DiscoverableEntriesFeature>(store.GetFeature<KeyedState<DiscoverableEntry>>());
 	}
 
 	/// <summary>

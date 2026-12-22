@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Blazorify.Flux.Interfaces;
+using Blazorify.Flux.Keyed;
 using Blazorify.Flux.Options;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -49,7 +50,9 @@ namespace Blazorify.Flux.Core {
 
 				var featureTypes = this.optionsAccessor.Value.Assemblies
 					.SelectMany(assembly => assembly.GetTypes())
-					.Where(type => type.BaseType is { IsGenericType: true } && type.BaseType.GetGenericTypeDefinition() == typeof(Feature<>));
+					.Where(type => type != typeof(KeyedFeature<>) && type.BaseType is { IsGenericType: true } baseType && (
+						baseType.GetGenericTypeDefinition() == typeof(Feature<>) || baseType.GetGenericTypeDefinition() == typeof(KeyedFeature<>)
+					));
 
 				this.logger.LogDebug("Discovered {count} features: {features}", featureTypes.Count(), String.Join(";", featureTypes.Select(m => m.Name)));
 
@@ -62,7 +65,10 @@ namespace Blazorify.Flux.Core {
 						this.logger.LogDebug("Instantiating feature: {featureType}", featureType);
 						var feature = ActivatorUtilities.CreateInstance(this.serviceProvider, featureType);
 
-						var stateType = featureType.BaseType!.GetGenericArguments()[0];
+						var baseType = featureType.BaseType!.GetGenericTypeDefinition() == typeof(KeyedFeature<>)
+							? featureType.BaseType.BaseType!
+							: featureType.BaseType;
+						var stateType = baseType.GetGenericArguments()[0];
 						var addFeatureClosedGeneric = addFeatureOpenGeneric.MakeGenericMethod(stateType);
 
 						this.logger.LogDebug("Registering feature: {featureType}", featureType);
@@ -84,8 +90,21 @@ namespace Blazorify.Flux.Core {
 			lock (this.registration) {
 				this.logger.LogDebug("Add feature: {featureType}", typeof(TState));
 				if (!this.features.TryAdd(typeof(TState), feature)) {
-					this.logger.LogDebug("Failed to add feature: {featureType}", typeof(TState));
+					if (feature is IKeyedFeature && this.features[typeof(TState)] is var existing && !ReferenceEquals(existing, feature)) {
+						this.logger.LogError("{Feature} is not used: {ExistingFeature} already holds the entries of that type. Give the entries of one of them a type of their own.", feature.GetType(), existing.GetType());
+					} else {
+						this.logger.LogDebug("Failed to add feature: {featureType}", typeof(TState));
+					}
+
 					return;
+				}
+
+				if (feature is IKeyedFeature keyed) {
+					keyed.Attach(
+						this.serviceProvider.GetRequiredService<IDispatcher>,
+						this.serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
+						this.logger
+					);
 				}
 
 				this.logger.LogDebug("Registering {featureType} feature reducers", typeof(TState));
