@@ -1,0 +1,47 @@
+@inherits FluxComponent
+@using System.Collections.Concurrent
+
+@{ this.Renders.Enqueue(Visitor.Current); }
+
+@code {
+	/// <summary>
+	/// Which of the component's ways to subscribe is used.
+	/// </summary>
+	[Parameter]
+	public string Way { get; set; } = string.Empty;
+
+	/// <summary>
+	/// For whom the callback ran, each time.
+	/// </summary>
+	public ConcurrentQueue<string> Callbacks { get; } = new();
+
+	/// <summary>
+	/// For whom the component rendered, each time.
+	/// </summary>
+	public ConcurrentQueue<string> Renders { get; } = new();
+
+	protected override void OnInitialized()
+	{
+		base.OnInitialized();
+
+		switch (this.Way)
+		{
+			case "state":
+				this.Subscribe<VisitsState>(_ => { this.Callbacks.Enqueue(Visitor.Current); });
+				break;
+			case "async":
+				this.Subscribe<VisitsState>(async _ =>
+				{
+					await Task.Delay(1);
+					this.Callbacks.Enqueue(Visitor.Current);
+				});
+				break;
+			case "value":
+				this.Subscribe<VisitsState, int>(state => state.Count, _ => { this.Callbacks.Enqueue(Visitor.Current); });
+				break;
+			case "entry":
+				this.Subscribe<ChatTitle>(key => key.ByUser("B"), _ => { this.Callbacks.Enqueue(Visitor.Current); });
+				break;
+		}
+	}
+}
