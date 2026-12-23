@@ -76,6 +76,8 @@ namespace Blazorify.Flux.Interfaces {
 			Func<TResult, Task> callback
 		);
 
-		internal void ProcessAction(IAction action);
+		internal void Reduce(IAction action);
+
+		internal void StartEffects(IAction action);
 	}
 }

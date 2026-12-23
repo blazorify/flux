@@ -225,6 +225,63 @@ public class DispatcherTests {
 
 	// === Error recovery ===
 
+	/// <summary>
+	/// An action is applied by another thread, and its effect waits for the page that dispatched it. A page's
+	/// context need not carry the ambient values along, and the effect must still see those of its dispatcher.
+	/// </summary>
+	[Fact]
+	public void Dispatch_WhenTheEffectIsPosted_RunsItInTheDispatchersContext() {
+		SynchronizationContext.SetSynchronizationContext(null);
+		var visitor = new AsyncLocal<String?>();
+		var page = new QueueingSyncContext();
+		var seen = new List<String?>();
+		using var held = new ManualResetEventSlim();
+		using var release = new ManualResetEventSlim();
+
+		TestServices.BuildWithStore(out var store, out var dispatcher);
+		store.AddFeature<SecondaryState>(new EffectFeature { Effect = () => { seen.Add(visitor.Value); } });
+		store.AddFeature<TestState>(new TestFeature());
+		using var holding = store.Subscribe<TestState>(state => {
+			if (state.Counter == 1) {
+				held.Set();
+				release.Wait(TimeSpan.FromSeconds(10));
+			}
+		});
+
+		var applying = Task.Run(() => {
+			visitor.Value = "A";
+			dispatcher.Dispatch(new TestActions.Increment());
+		});
+		Assert.True(held.Wait(TimeSpan.FromSeconds(10)));
+
+		var dispatching = new Thread(() => {
+			visitor.Value = "B";
+			SynchronizationContext.SetSynchronizationContext(page);
+			dispatcher.Dispatch(new TestActions.Unregistered());
+		});
+		dispatching.Start();
+		dispatching.Join();
+		release.Set();
+		Assert.True(applying.Wait(TimeSpan.FromSeconds(10)));
+		Assert.Empty(seen);
+
+		visitor.Value = "somebody else";
+		page.RunAll();
+
+		Assert.Equal(["B"], seen);
+	}
+
+	private sealed class EffectFeature : Feature<SecondaryState> {
+		public new Action Effect { get; init; } = () => { };
+
+		protected override void ConfigureReducers(ReducerBuilder builder) {
+		}
+
+		protected override void ConfigureEffects(EffectBuilder builder) {
+			builder.On<TestActions.Unregistered>((_, _) => { this.Effect(); });
+		}
+	}
+
 	[Fact]
 	public void Dispatch_WhenReducerThrows_ContinuesProcessingRemainingActions() {
 		var store = BuildStoreWithDispatcher(out var dispatcher);

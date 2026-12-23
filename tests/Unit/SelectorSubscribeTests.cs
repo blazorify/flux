@@ -477,9 +477,9 @@ public class SelectorSubscribeTests {
 		});
 
 		var processor = (IStore)store;
-		var first = Task.Run(() => processor.ProcessAction(new TestActions.Increment()));
+		var first = Task.Run(() => processor.Reduce(new TestActions.Increment()));
 		Assert.True(firstEntered.Wait(TimeSpan.FromSeconds(5)));
-		var second = Task.Run(() => processor.ProcessAction(new SecondaryActions.SetLabel("changed")));
+		var second = Task.Run(() => processor.Reduce(new SecondaryActions.SetLabel("changed")));
 		Task.WaitAll(first, second);
 
 		Assert.Equal(1, maxInside);

@@ -470,17 +470,23 @@ namespace Blazorify.Flux.Core {
 			}
 		}
 
-		void IStore.ProcessAction(IAction action) {
-			KeyValuePair<Type, Action<IAction>>[] reducers;
+		void IStore.Reduce(IAction action) {
+			Action<IAction>[] reducers;
+
+			lock (this.registration) {
+				reducers = [.. this.reducers.Values];
+			}
+
+			foreach (var reduce in reducers) {
+				reduce(action);
+			}
+		}
+
+		void IStore.StartEffects(IAction action) {
 			KeyValuePair<Type, Func<IAction, Task>>[] effects;
 
 			lock (this.registration) {
-				reducers = [.. this.reducers];
 				effects = [.. this.effects];
-			}
-
-			foreach (var (stateType, reduce) in reducers) {
-				reduce(action);
 			}
 
 			foreach (var (stateType, effect) in effects) {

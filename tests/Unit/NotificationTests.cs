@@ -320,9 +320,8 @@ public class NotificationTests {
 		var store = new Store(TestServices.Options(), TestServices.BuildEmpty(), logger);
 		store.AddFeature<TestState>(new TestFeature());
 
-		((IStore)store).ProcessAction(new TestActions.Increment());
+		((IStore)store).StartEffects(new TestActions.Increment());
 
-		Assert.Equal(1, store.GetFeature<TestState>()!.State.Counter);
 		var entry = Assert.Single(logger.Entries);
 		Assert.IsType<InvalidOperationException>(entry.Exception);
 	}
