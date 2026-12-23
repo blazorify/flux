@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Blazorify.Flux.Interfaces;
 using Microsoft.Extensions.Logging;
@@ -9,7 +10,11 @@ namespace Blazorify.Flux.Core {
 		private readonly IStore store;
 		private readonly ILogger<Dispatcher> logger;
 
-		private readonly Queue<(IAction Action, ExecutionContext Context)> queuedActions = [];
+		private readonly Queue<QueuedAction> queuedActions = [];
+
+		// How many actions of each page have effects that did not start yet. While there are any, the effects of
+		// its next action wait behind them. Weak, so that a closed page is not kept.
+		private readonly ConditionalWeakTable<SynchronizationContext, StrongBox<Int32>> waitingEffects = [];
 
 		private Boolean draining;
 
@@ -34,7 +39,7 @@ namespace Blazorify.Flux.Core {
 		/// </remarks>
 		private void DispatchQueuedActions() {
 			do {
-				(IAction Action, ExecutionContext Context) queued;
+				QueuedAction? queued;
 
 				lock (this.queuedActions) {
 					if (!this.queuedActions.TryDequeue(out queued)) {
@@ -45,12 +50,47 @@ namespace Blazorify.Flux.Core {
 
 				ExecutionContext.Run(queued.Context, _ => {
 					try {
-						this.store.ProcessAction(queued.Action);
+						this.store.Reduce(queued.Action);
+						this.StartEffects(queued);
 					} catch (Exception ex) {
 						this.logger.LogError(ex, "Failed to process action {actionType}", queued.Action.GetType());
 					}
 				}, null);
 			} while (true);
+		}
+
+		/// <summary>
+		/// Starts the effects of an applied action on the page that dispatched it: at once when this is that
+		/// page's thread, and posted to it otherwise.
+		/// </summary>
+		/// <remarks>
+		/// The draining thread may be another visitor's page, which a slow effect would freeze. An action
+		/// dispatched without a SynchronizationContext has no page to go to; its effects start on this thread.
+		/// </remarks>
+		private void StartEffects(QueuedAction queued) {
+			if (queued.Page is null) {
+				this.store.StartEffects(queued.Action);
+				return;
+			}
+
+			var waiting = this.waitingEffects.GetOrCreateValue(queued.Page);
+
+			if (queued.Page == SynchronizationContext.Current && Volatile.Read(ref waiting.Value) == 0) {
+				this.store.StartEffects(queued.Action);
+				return;
+			}
+
+			Interlocked.Increment(ref waiting.Value);
+
+			try {
+				queued.Page.Post(_ => {
+					ExecutionContext.Run(queued.Context, _ => { this.store.StartEffects(queued.Action); }, null);
+					Interlocked.Decrement(ref waiting.Value);
+				}, null);
+			} catch {
+				Interlocked.Decrement(ref waiting.Value);
+				throw;
+			}
 		}
 
 		public void Dispatch<TAction>() where TAction : IAction, new() {
@@ -76,15 +116,16 @@ namespace Blazorify.Flux.Core {
 		/// When another thread is already applying queued actions, this call returns at once and that
 		/// thread applies the action. An action dispatched by a subscriber or an effect is applied after
 		/// the action being processed, not in the middle of it. Whichever thread applies it, its reducers and
-		/// effects see the AsyncLocal values and culture of the code that dispatched it.
+		/// effects see the AsyncLocal values and culture of the code that dispatched it, and its effects start
+		/// on the SynchronizationContext it was dispatched from.
 		/// </remarks>
 		public void Dispatch(IAction action) {
 			ArgumentNullException.ThrowIfNull(action);
 
-			var context = CallerContext.Capture();
+			var queued = new QueuedAction(action, CallerContext.Capture(), SynchronizationContext.Current);
 
 			lock (this.queuedActions) {
-				this.queuedActions.Enqueue((action, context));
+				this.queuedActions.Enqueue(queued);
 
 				if (this.draining) {
 					return;
@@ -95,5 +136,11 @@ namespace Blazorify.Flux.Core {
 
 			this.DispatchQueuedActions();
 		}
+
+		/// <summary>
+		/// An action, and where it was dispatched: in which ExecutionContext, and on which page's
+		/// SynchronizationContext, if any.
+		/// </summary>
+		private sealed record QueuedAction(IAction Action, ExecutionContext Context, SynchronizationContext? Page);
 	}
 }
