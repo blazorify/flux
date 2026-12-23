@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Blazorify.Flux.Core;
 using Blazorify.Flux.Interfaces;
 using Blazorify.Flux.Tests.Unit.Fixtures;
@@ -127,6 +128,101 @@ public class DispatcherTests {
 		Assert.Equal(100, store.GetFeature<TestState>()!.State.Counter);
 	}
 
+	/// <summary>
+	/// Four threads dispatch 500 numbered actions each at the same time; each thread's actions must be
+	/// applied in the order that thread dispatched them. Every dispatching thread used to drain the shared
+	/// queue, so two threads could take one thread's consecutive actions and apply them in either order:
+	/// 113 of 200 probe runs did.
+	/// </summary>
+	[Fact]
+	public void Dispatch_FromManyThreads_AppliesEachThreadsActionsInOrder() {
+		for (var run = 0; run < 20; run++) {
+			ClearSyncContext();
+			TestServices.BuildWithStore(out var store, out var dispatcher);
+			store.AddFeature<LogState>(new LogFeature());
+
+			Parallel.For(0, 4, thread => {
+				for (var index = 0; index < 500; index++) {
+					dispatcher.Dispatch(new Record(thread, index));
+				}
+			});
+
+			var log = store.GetFeature<LogState>()!.State.Entries;
+			Assert.Equal(2000, log.Count);
+			for (var thread = 0; thread < 4; thread++) {
+				Assert.Equal(Enumerable.Range(0, 500), log.Where(entry => entry.Thread == thread).Select(entry => entry.Index));
+			}
+		}
+	}
+
+	/// <summary>
+	/// Two subscribers, each notified on its own thread, dispatch while being notified. Both dispatches must
+	/// finish. Each thread used to hold its subscriber's gate while delivering the other's dispatch to the
+	/// other subscriber, so the two threads waited on each other forever.
+	/// </summary>
+	[Fact]
+	public void Dispatch_WhenSubscribersOnTwoThreadsDispatch_BothFinish() {
+		ClearSyncContext();
+		TestServices.BuildWithStore(out var store, out var dispatcher);
+		store.AddFeature<TestState>(new TestFeature());
+		store.AddFeature<LogState>(new LogFeature());
+		using var meeting = new Barrier(2);
+		var counterDispatched = 0;
+		var logDispatched = 0;
+
+		using var counterSubscriber = store.Subscribe<TestState>(state => {
+			if (state.Counter == 1 && Interlocked.Exchange(ref counterDispatched, 1) == 0) {
+				meeting.SignalAndWait(TimeSpan.FromSeconds(1));
+				dispatcher.Dispatch(new Record(0, 1));
+			}
+		});
+		using var logSubscriber = store.Subscribe<LogState>(state => {
+			if (state.Entries.Count == 1 && Interlocked.Exchange(ref logDispatched, 1) == 0) {
+				meeting.SignalAndWait(TimeSpan.FromSeconds(1));
+				dispatcher.Dispatch(new TestActions.Increment());
+			}
+		});
+
+		var first = new Thread(() => dispatcher.Dispatch(new TestActions.Increment())) { IsBackground = true };
+		var second = new Thread(() => dispatcher.Dispatch(new Record(1, 0))) { IsBackground = true };
+		first.Start();
+		second.Start();
+
+		Assert.True(first.Join(TimeSpan.FromSeconds(10)), "The first dispatch never finished.");
+		Assert.True(second.Join(TimeSpan.FromSeconds(10)), "The second dispatch never finished.");
+		Assert.Equal(2, store.GetFeature<TestState>()!.State.Counter);
+		Assert.Equal(2, store.GetFeature<LogState>()!.State.Entries.Count);
+	}
+
+	/// <summary>
+	/// While one thread is applying actions, a dispatch from another thread queues its action and returns
+	/// before it is applied; the applying thread applies it next. Code that reads state right after Dispatch
+	/// can see the state before its own action when another circuit is dispatching at the same time.
+	/// </summary>
+	[Fact]
+	public void Dispatch_WhileAnotherThreadIsApplying_ReturnsBeforeTheActionIsApplied() {
+		var store = BuildStoreWithDispatcher(out var dispatcher);
+		using var inside = new ManualResetEventSlim();
+		using var release = new ManualResetEventSlim();
+		using var sub = store.Subscribe<TestState>(state => {
+			if (state.Counter == 1) {
+				inside.Set();
+				release.Wait(TimeSpan.FromSeconds(10));
+			}
+		});
+		var applying = new Thread(() => dispatcher.Dispatch(new TestActions.Increment())) { IsBackground = true };
+		applying.Start();
+		Assert.True(inside.Wait(TimeSpan.FromSeconds(10)));
+
+		dispatcher.Dispatch(new TestActions.IncrementBy(10));
+		var afterDispatch = store.GetFeature<TestState>()!.State.Counter;
+		release.Set();
+		Assert.True(applying.Join(TimeSpan.FromSeconds(10)));
+
+		Assert.Equal(1, afterDispatch);
+		Assert.Equal(11, store.GetFeature<TestState>()!.State.Counter);
+	}
+
 	// === Error recovery ===
 
 	[Fact]
@@ -138,5 +234,24 @@ public class DispatcherTests {
 		dispatcher.Dispatch(new TestActions.Increment());
 
 		Assert.Equal(2, store.GetFeature<TestState>()!.State.Counter);
+	}
+
+	// === Fixtures ===
+
+	public record Record(int Thread, int Index) : IAction;
+
+	public record LogState {
+		public ImmutableList<(int Thread, int Index)> Entries { get; init; } = [];
+	}
+
+	public class LogFeature : Feature<LogState> {
+		protected override void ConfigureReducers(ReducerBuilder builder) {
+			builder.On<Record>((state, action) => state with {
+				Entries = state.Entries.Add((action.Thread, action.Index)),
+			});
+		}
+
+		protected override void ConfigureEffects(EffectBuilder builder) {
+		}
 	}
 }

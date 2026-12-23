@@ -35,6 +35,14 @@ namespace Blazorify.Flux.Interfaces {
 			TArg arg
 		) where TState : class, new();
 
+		/// <summary>
+		/// Creates a selector that projects a state with an argument.
+		/// </summary>
+		/// <remarks>
+		/// The comparer is not used: it chose which cached selector to reuse, and selectors are no longer
+		/// cached by the store.
+		/// </remarks>
+		[Obsolete("The argument comparer is no longer used. Call Select(projector, arg); this overload is removed in 2.0.")]
 		public ISelector<TState, TResult> Select<TState, TArg, TResult>(
 			Func<TState, TArg, TResult> projector,
 			TArg arg,

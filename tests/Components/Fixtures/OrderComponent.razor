@@ -1,0 +1,47 @@
+@using Blazorify.Flux.Keyed
+@inherits FluxComponent
+
+<h1>@this.OrderID</h1>
+<p>@this.Text</p>
+
+@code {
+	private Entry<Order>? order;
+	private Guid? userID;
+
+	[Parameter]
+	public int OrderID { get; set; }
+
+	/// <summary>Who is signed in, known only after a wait, as with an authentication state.</summary>
+	[Parameter]
+	public Task<Guid?> User { get; set; } = Task.FromResult<Guid?>(null);
+
+	/// <summary>Every heading and text rendered together, to catch one order's text under another's number.</summary>
+	public List<string> Rendered { get; } = [];
+
+	private string Text => this.order switch
+	{
+		null => "nothing yet",
+		{ Value: { } value } => $"order {value.OrderID} {value.Status}",
+		{ Loading: true } => "loading",
+		{ Failure: not null } => "failed",
+		_ => "no such order",
+	};
+
+	protected override void OnInitialized()
+	{
+		this.Subscribe<Order>(key =>
+		{
+			return this.userID is { } userID ? key.ByUser(userID).ByID(this.OrderID) : null;
+		}, entry => { this.order = entry; });
+	}
+
+	protected override async Task OnParametersSetAsync()
+	{
+		this.userID = await this.User;
+	}
+
+	protected override void OnAfterRender(bool firstRender)
+	{
+		this.Rendered.Add($"{this.OrderID}: {this.Text}");
+	}
+}

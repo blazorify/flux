@@ -1,0 +1,16 @@
+@using Blazorify.Flux.Keyed
+@inherits FluxComponent
+
+@code {
+	[Parameter]
+	public Task Wait { get; set; } = Task.CompletedTask;
+
+	public bool Subscribed { get; private set; }
+
+	protected override async Task OnInitializedAsync()
+	{
+		await this.Wait;
+		this.Subscribe<Order>(key => key.ByUser(Guid.Empty).ByID(1), _ => { });
+		this.Subscribed = true;
+	}
+}

@@ -24,13 +24,7 @@ namespace Blazorify.Flux.Core {
 		}
 
 		protected Feature() {
-			this.ConfigureReducers(new((type, reducer) => {
-				if (!this.reducers.TryGetValue(type, out var reducers)) {
-					this.reducers.Add(type, reducers = []);
-				}
-
-				reducers.Add(reducer);
-			}));
+			this.ConfigureReducers(new(this.AddReducer));
 
 			this.ConfigureEffects(new((type, effect) => {
 				if (!this.effects.TryGetValue(type, out var effects)) {
@@ -45,13 +39,28 @@ namespace Blazorify.Flux.Core {
 
 		protected abstract void ConfigureEffects(EffectBuilder builder);
 
+		private protected void AddReducer(Type type, IReducer<TState> reducer) {
+			if (!this.reducers.TryGetValue(type, out var reducers)) {
+				this.reducers.Add(type, reducers = []);
+			}
+
+			reducers.Add(reducer);
+		}
+
+		/// <summary>
+		/// Replaces the state with what the reducer returns, and says whether subscribers have to know.
+		/// </summary>
+		private protected virtual Boolean Transform(Func<TState, TState> reducer, out TState newState) {
+			return this.state.Transform(reducer, out newState);
+		}
+
 		public void Reduce(IAction action, Action<TState> callback) {
 			if (!this.reducers.TryGetValue(action.GetType(), out var reducers)) {
 				return;
 			}
 
 			foreach (var reducer in reducers) {
-				if (this.state.Transform(state => reducer.Reduce(state, action), out TState newState)) {
+				if (this.Transform(state => reducer.Reduce(state, action), out TState newState)) {
 					callback(newState);
 				}
 			}

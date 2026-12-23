@@ -79,6 +79,50 @@ public class SelectorSubscribeTests {
 		Assert.Equal(0, invocations);
 	}
 
+	/// <summary>
+	/// A component selects a number, and other parts of the same state change ten times. The callback must
+	/// not run. Selected values were compared by reference, and an int is boxed anew for each comparison,
+	/// so the callback ran on every change: 10 of 10 in the probe.
+	/// </summary>
+	[Fact]
+	public void Subscribe_SelectedNumberUnchanged_DoesNotFireCallback() {
+		ClearSyncContext();
+		TestServices.BuildWithStore(out var store, out var dispatcher);
+		store.AddFeature<TestState>(new TestFeature());
+		var selector = store.Select<TestState, int>(s => s.Counter);
+		var invocations = 0;
+		using var sub = store.Subscribe<TestState, int>(selector, _ => invocations++);
+
+		for (var i = 0; i < 10; i++) {
+			dispatcher.Dispatch(new TestActions.SetName($"name {i}"));
+		}
+
+		Assert.Equal(1, invocations);
+	}
+
+	/// <summary>
+	/// The async callback of a selected number must not run when other parts of the state change, for the
+	/// same reason as the synchronous one.
+	/// </summary>
+	[Fact]
+	public void Subscribe_AsyncCallback_SelectedNumberUnchanged_DoesNotFireCallback() {
+		ClearSyncContext();
+		TestServices.BuildWithStore(out var store, out var dispatcher);
+		store.AddFeature<TestState>(new TestFeature());
+		var selector = store.Select<TestState, int>(s => s.Counter);
+		var invocations = 0;
+		using var sub = store.Subscribe<TestState, int>(selector, _ => {
+			Interlocked.Increment(ref invocations);
+			return Task.CompletedTask;
+		});
+
+		for (var i = 0; i < 10; i++) {
+			dispatcher.Dispatch(new TestActions.SetName($"name {i}"));
+		}
+
+		Assert.Equal(1, Volatile.Read(ref invocations));
+	}
+
 	[Fact]
 	public void Subscribe_BeforeFeatureRegistered_DoesNotReplayAndDoesNotThrow() {
 		ClearSyncContext();
@@ -321,6 +365,25 @@ public class SelectorSubscribeTests {
 		dispatcher.Dispatch(new TestActions.SetName("renamed"));
 
 		Assert.Equal(0, invocations);
+	}
+
+	/// <summary>
+	/// A composed selector returns a number, and a part of the state it does not read changes. The callback
+	/// must not run; the boxed number used to compare unequal by reference every time.
+	/// </summary>
+	[Fact]
+	public void Subscribe_ComposedNumberUnchanged_DoesNotFireCallback() {
+		ClearSyncContext();
+		TestServices.BuildWithStoreAndFeatures(out var store, out var dispatcher, RegisterBothFeatures);
+		var counter = store.Select<TestState, int>(s => s.Counter);
+		var secondary = store.Select<SecondaryState, SecondaryState>(s => s);
+		var composed = store.Select(counter, secondary, (c, _) => c);
+		var invocations = 0;
+		using var sub = store.Subscribe(composed, _ => invocations++);
+
+		dispatcher.Dispatch(new TestActions.SetName("renamed"));
+
+		Assert.Equal(1, invocations);
 	}
 
 	[Fact]

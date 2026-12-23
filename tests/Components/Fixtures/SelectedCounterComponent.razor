@@ -1,0 +1,13 @@
+@inherits FluxComponent
+
+<div data-testid="counter">@this.counter</div>
+
+@code {
+	private int counter = -1;
+
+	protected override void OnInitialized()
+	{
+		base.OnInitialized();
+		this.Subscribe<ComponentTestState, int>(state => state.Counter, counter => this.counter = counter);
+	}
+}

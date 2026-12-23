@@ -142,10 +142,10 @@ public class NotificationTests {
 	public void Notify_WhenPostedNotificationsRunOutOfOrder_SubscriberEndsOnLatestState() {
 		var store = Build(out var dispatcher, out _);
 		var observed = new List<int>();
-		using var sub = store.Subscribe<TestState>(state => observed.Add(state.Counter));
 
 		var context = new QueueingSyncContext();
 		SynchronizationContext.SetSynchronizationContext(context);
+		using var sub = store.Subscribe<TestState>(state => observed.Add(state.Counter));
 		try {
 			dispatcher.Dispatch(new TestActions.Increment());
 			dispatcher.Dispatch(new TestActions.Increment());
@@ -165,10 +165,10 @@ public class NotificationTests {
 	public void Notify_WhenSubscriptionDisposedBeforePostedNotificationRuns_CallbackIsNotInvoked() {
 		var store = Build(out var dispatcher, out _);
 		var observed = new List<int>();
-		var sub = store.Subscribe<TestState>(state => observed.Add(state.Counter));
 
 		var context = new QueueingSyncContext();
 		SynchronizationContext.SetSynchronizationContext(context);
+		var sub = store.Subscribe<TestState>(state => observed.Add(state.Counter));
 		try {
 			dispatcher.Dispatch(new TestActions.Increment());
 		} finally {
@@ -195,6 +195,74 @@ public class NotificationTests {
 
 		Assert.Equal(2000, store.GetFeature<TestState>()!.State.Counter);
 		Assert.Equal(2000, Volatile.Read(ref last));
+	}
+
+	// === Async selector callbacks that fail ===
+
+	/// <summary>
+	/// An async selector callback fails after awaiting, on a change. The failure must be logged and the
+	/// process must live. The callback used to run as an async void lambda, so the throw reached the
+	/// thread pool and ended the process.
+	/// </summary>
+	[Fact]
+	public async Task Subscribe_WhenAsyncSelectorCallbackFailsOnAChange_FailureIsLogged() {
+		var store = Build(out var dispatcher, out var logger);
+		var selector = store.Select<TestState, int>(state => state.Counter);
+		using var sub = store.Subscribe<TestState, int>(selector, async counter => {
+			await Task.Yield();
+			if (counter == 1) {
+				throw new InvalidOperationException("callback failure");
+			}
+		});
+
+		dispatcher.Dispatch(new TestActions.Increment());
+		await WaitUntil(() => logger.Entries.Count > 0);
+
+		var entry = Assert.Single(logger.Entries);
+		Assert.Equal("callback failure", entry.Exception?.Message);
+	}
+
+	/// <summary>
+	/// An async selector callback fails on the value it is first handed when subscribing. The failure
+	/// must be logged; the task used to be discarded, so the failure was never seen.
+	/// </summary>
+	[Fact]
+	public async Task Subscribe_WhenAsyncSelectorCallbackFailsOnTheFirstValue_FailureIsLogged() {
+		var store = Build(out _, out var logger);
+		var selector = store.Select<TestState, int>(state => state.Counter);
+		using var sub = store.Subscribe<TestState, int>(selector, async _ => {
+			await Task.Yield();
+			throw new InvalidOperationException("callback failure");
+		});
+
+		await WaitUntil(() => logger.Entries.Count > 0);
+
+		var entry = Assert.Single(logger.Entries);
+		Assert.Equal("callback failure", entry.Exception?.Message);
+	}
+
+	/// <summary>
+	/// An async callback on a selector that combines two states fails on a change. The failure must be
+	/// logged; the task used to be discarded, so the failure was never seen.
+	/// </summary>
+	[Fact]
+	public async Task Subscribe_WhenAsyncComposedSelectorCallbackFails_FailureIsLogged() {
+		var store = Build(out var dispatcher, out var logger);
+		var counter = store.Select<TestState, int>(state => state.Counter);
+		var runs = store.Select<EffectFailureState, int>(state => state.Runs);
+		var composed = store.Select(counter, runs, (c, r) => c + r);
+		using var sub = store.Subscribe(composed, async total => {
+			await Task.Yield();
+			if (total == 1) {
+				throw new InvalidOperationException("callback failure");
+			}
+		});
+
+		dispatcher.Dispatch(new TestActions.Increment());
+		await WaitUntil(() => logger.Entries.Count > 0);
+
+		var entry = Assert.Single(logger.Entries);
+		Assert.Equal("callback failure", entry.Exception?.Message);
 	}
 
 	// === Subscribe replay ===
