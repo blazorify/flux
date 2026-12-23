@@ -420,7 +420,10 @@ namespace Blazorify.Flux.Core {
 			// subscriber's code, and its signed-in user and culture must not be what that code reads.
 			foreach (var entry in snapshot) {
 				void Notify(Object? _) {
-					ExecutionContext.Run(entry.ExecutionContext, _ => { this.Deliver(entry, feature); }, null);
+					// Read once: the subscription may be disposed on another thread at any moment.
+					if (entry.ExecutionContext is { } context) {
+						ExecutionContext.Run(context, _ => { this.Deliver(entry, feature); }, null);
+					}
 				}
 
 				if (entry.Context is not null) {
@@ -576,12 +579,13 @@ namespace Blazorify.Flux.Core {
 		/// </summary>
 		private sealed class SubscriberEntry {
 			private volatile Boolean isActive = true;
+			private volatile ExecutionContext? executionContext;
 
 			public SubscriberEntry(Delegate callback, Object gate, SynchronizationContext? context, ExecutionContext executionContext) {
 				this.Callback = callback;
 				this.Gate = gate;
 				this.Context = context;
-				this.ExecutionContext = executionContext;
+				this.executionContext = executionContext;
 			}
 
 			public Delegate Callback { get; }
@@ -589,15 +593,19 @@ namespace Blazorify.Flux.Core {
 			// The context the subscriber subscribed from: its circuit's renderer in Blazor Server, or none.
 			public SynchronizationContext? Context { get; }
 
-			// What was ambient where the subscriber subscribed: its AsyncLocal values and culture.
-			public ExecutionContext ExecutionContext { get; }
+			// What was ambient where the subscriber subscribed: its AsyncLocal values and culture. Null once
+			// disposed, since a component that keeps its disposed subscription would keep all of that too.
+			public ExecutionContext? ExecutionContext => this.executionContext;
 
 			// A Monitor (reentrant): a subscriber that dispatches inline is delivered to again on the same thread.
 			public Object Gate { get; }
 
 			public Boolean IsActive => this.isActive;
 
-			public void Deactivate() => this.isActive = false;
+			public void Deactivate() {
+				this.isActive = false;
+				this.executionContext = null;
+			}
 		}
 	}
 }

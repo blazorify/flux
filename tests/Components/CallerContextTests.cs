@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Blazorify.Flux.Core;
 using Blazorify.Flux.Interfaces;
 using Blazorify.Flux.Keyed;
@@ -17,6 +18,8 @@ namespace Blazorify.Flux.Tests.Components;
 /// to run: an app that keeps its signed-in user in an AsyncLocal showed one visitor the chats of another.
 /// </summary>
 public class CallerContextTests : IAsyncLifetime {
+	private static readonly AsyncLocal<Object?> request = new();
+
 	private readonly VisitsFeature visits = new();
 	private readonly ChatTitlesFeature titles = new();
 	private readonly IStore store;
@@ -272,6 +275,101 @@ public class CallerContextTests : IAsyncLifetime {
 		Assert.Equal(["B", "B"], seen);
 		Assert.Equal(["B"], this.visits.ReducedFor);
 		Assert.Equal(["B", "B"], this.visits.EffectRanFor);
+	}
+
+	/// <summary>
+	/// A component keeps its subscription in a field and is itself kept after it was disposed. What was ambient
+	/// when it subscribed, such as a whole request, must not stay in memory with it.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void Dispose_SubscriptionStillReferenced_LetsGoOfWhatWasAmbient(Boolean composed) {
+		var ambient = this.SubscribeInRequest(composed, out var subscription);
+		Collect();
+		Assert.True(ambient.IsAlive);
+
+		subscription.Dispose();
+		Collect();
+
+		Assert.False(ambient.IsAlive);
+		GC.KeepAlive(subscription);
+	}
+
+	/// <summary>
+	/// The first subscriber to hear of a change unsubscribes the second, which was about to be told on the same
+	/// thread. The second is skipped, and the third still hears of it.
+	/// </summary>
+	[Fact]
+	public async Task Dispose_ByAnotherSubscriberDuringADispatch_SkipsOnlyThatSubscriber() {
+		var seen = new ConcurrentQueue<String>();
+		var second = default(IDisposable);
+
+		await this.b.InRequest(() => {
+			this.store.Subscribe<VisitsState>(_ => { second?.Dispose(); });
+			second = this.store.Subscribe<VisitsState>(state => { seen.Enqueue($"second {state.Count}"); });
+			this.store.Subscribe<VisitsState>(state => { seen.Enqueue($"third {state.Count} {Visitor.Current}"); });
+		});
+		await this.a.InRequest(() => { this.dispatcher.Dispatch(new Visit()); });
+
+		Assert.Equal(["second 0", "third 0 B", "third 1 B"], seen);
+	}
+
+	/// <summary>
+	/// B unsubscribes while its callback is still running. The callback goes on for B, also after it awaited.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public async Task Dispose_WhileTheCallbackRuns_StillRunsForTheSubscriber(Boolean onPage) {
+		var seen = new ConcurrentQueue<String>();
+		var subscription = default(IDisposable);
+
+		void Subscribe() {
+			subscription = this.store.Subscribe(this.store.Select<VisitsState, Int32>(state => state.Count), async count => {
+				if (count == 0) {
+					return;
+				}
+
+				subscription!.Dispose();
+				seen.Enqueue(Visitor.Current);
+				await Task.Delay(1);
+				seen.Enqueue(Visitor.Current);
+			});
+		}
+
+		await (onPage ? this.b.OnPage(Subscribe) : this.b.InRequest(Subscribe));
+		await this.a.OnPage(() => { this.dispatcher.Dispatch(new Visit()); });
+		WaitFor(seen, 2);
+
+		Assert.Equal(["B", "B"], seen);
+	}
+
+	// Not inlined, so that no local of the test keeps the ambient object alive.
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	private WeakReference SubscribeInRequest(Boolean composed, out IDisposable subscription) {
+		var ambient = new Object();
+		var subscribed = default(IDisposable);
+
+		ExecutionContext.Run(ExecutionContext.Capture()!, _ => {
+			request.Value = ambient;
+			subscribed = composed
+				? this.store.Subscribe(this.store.Select(
+					this.store.Select<VisitsState, Int32>(state => state.Count),
+					this.store.Select<KeyedState<ChatTitle>, Int32>(state => state.Count),
+					(visits, titles) => visits + titles
+				), static (Int32 _) => { })
+				: this.store.Subscribe<VisitsState>(static _ => { });
+		}, null);
+		subscription = subscribed!;
+
+		return new WeakReference(ambient);
+	}
+
+	private static void Collect() {
+		GC.Collect();
+		GC.WaitForPendingFinalizers();
+		GC.Collect();
 	}
 
 	private async Task<IRenderedComponent<ReaderComponent>> OpenReader(String way) {
