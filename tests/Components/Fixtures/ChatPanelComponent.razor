@@ -1,0 +1,16 @@
+@inherits FluxComponent
+
+@if (this.count > 0)
+{
+	<ChatTitleComponent />
+}
+
+@code {
+	private int count;
+
+	protected override void OnInitialized()
+	{
+		base.OnInitialized();
+		this.Subscribe<VisitsState, int>(state => state.Count, count => this.count = count);
+	}
+}

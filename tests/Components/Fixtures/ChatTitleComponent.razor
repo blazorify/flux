@@ -1,0 +1,13 @@
+@inherits FluxComponent
+
+<p>@this.title?.Text</p>
+
+@code {
+	private ChatTitle? title;
+
+	protected override void OnInitialized()
+	{
+		base.OnInitialized();
+		this.Subscribe<ChatTitle>(key => key.ByUser(Visitor.Current), entry => { this.title = entry.Value; });
+	}
+}

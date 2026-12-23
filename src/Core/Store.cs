@@ -147,7 +147,7 @@ namespace Blazorify.Flux.Core {
 		/// </remarks>
 		private IDisposable SubscribeRaw<TState>(Action<TState> wrapper, Action<TState>? replay = null, Object? gate = null) where TState : class, new() {
 			var stateType = typeof(TState);
-			var entry = new SubscriberEntry(wrapper, gate ?? new Object(), SynchronizationContext.Current);
+			var entry = new SubscriberEntry(wrapper, gate ?? new Object(), SynchronizationContext.Current, CallerContext.Capture());
 
 			lock (this.subscribers) {
 				if (!this.subscribers.TryGetValue(stateType, out var list)) {
@@ -415,15 +415,20 @@ namespace Blazorify.Flux.Core {
 				snapshot = [.. list];
 			}
 
-			// Each subscriber is notified on the context it subscribed from. The dispatching thread may belong to
-			// another circuit, whose renderer must not run this subscriber's code.
+			// Each subscriber is notified on the SynchronizationContext and in the ExecutionContext it subscribed
+			// from. The dispatching thread may belong to another circuit: its renderer must not run this
+			// subscriber's code, and its signed-in user and culture must not be what that code reads.
 			foreach (var entry in snapshot) {
+				void Notify(Object? _) {
+					ExecutionContext.Run(entry.ExecutionContext, _ => { this.Deliver(entry, feature); }, null);
+				}
+
 				if (entry.Context is not null) {
 					this.logger.LogDebug("Notifying subscriber for '{StateType}' via SynchronizationContext.", stateType.FullName);
-					entry.Context.Post(_ => this.Deliver(entry, feature), null);
+					entry.Context.Post(Notify, null);
 				} else {
 					this.logger.LogDebug("Notifying subscriber for '{StateType}' directly (no SynchronizationContext).", stateType.FullName);
-					this.Deliver(entry, feature);
+					Notify(null);
 				}
 			}
 		}
@@ -572,16 +577,20 @@ namespace Blazorify.Flux.Core {
 		private sealed class SubscriberEntry {
 			private volatile Boolean isActive = true;
 
-			public SubscriberEntry(Delegate callback, Object gate, SynchronizationContext? context) {
+			public SubscriberEntry(Delegate callback, Object gate, SynchronizationContext? context, ExecutionContext executionContext) {
 				this.Callback = callback;
 				this.Gate = gate;
 				this.Context = context;
+				this.ExecutionContext = executionContext;
 			}
 
 			public Delegate Callback { get; }
 
 			// The context the subscriber subscribed from: its circuit's renderer in Blazor Server, or none.
 			public SynchronizationContext? Context { get; }
+
+			// What was ambient where the subscriber subscribed: its AsyncLocal values and culture.
+			public ExecutionContext ExecutionContext { get; }
 
 			// A Monitor (reentrant): a subscriber that dispatches inline is delivered to again on the same thread.
 			public Object Gate { get; }
