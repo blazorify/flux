@@ -12,8 +12,8 @@
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
     <RepositoryUrl>https://github.com/blazorify/flux</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageReleaseNotes>An action's effects start on the SynchronizationContext it was dispatched from, so one visitor's slow effect no longer freezes another visitor's page. When another thread is already applying actions, the effect starts a moment later, and actions queued after it may be applied first; the effects of one page still start in the order of its actions.</PackageReleaseNotes>
-    <Version>1.2.1</Version>
+    <PackageReleaseNotes>An application can supply its own store: IStore.Reduce and IStore.StartEffects are public, so a type outside the package can implement IStore. Register it after AddBlazorifyFlux. An action's effects start on the SynchronizationContext it was dispatched from, so one visitor's slow effect no longer freezes another visitor's page. When another thread is already applying actions, the effect starts a moment later, and actions queued after it may be applied first; the effects of one page still start in the order of its actions.</PackageReleaseNotes>
+    <Version>1.3.0</Version>
     <Authors>lambidu</Authors>
     <Company>Blazorify</Company>
     <Configurations>Debug;Release</Configurations>
