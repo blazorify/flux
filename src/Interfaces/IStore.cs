@@ -76,8 +76,28 @@ namespace Blazorify.Flux.Interfaces {
 			Func<TResult, Task> callback
 		);
 
-		internal void Reduce(IAction action);
+		/// <summary>
+		/// Applies an action to the state of every feature that has a reducer for it, and notifies the subscribers of
+		/// what changed.
+		/// </summary>
+		/// <remarks>
+		/// For a type that implements the store; an application dispatches through <see cref="IDispatcher"/> instead.
+		/// The dispatcher calls this once per action, one action at a time and in the order they were dispatched, with
+		/// the AsyncLocal values of the code that dispatched it but possibly on another thread. The new state must be
+		/// in place on return. An exception is logged, and the action's effects do not start.
+		/// </remarks>
+		public void Reduce(IAction action);
 
-		internal void StartEffects(IAction action);
+		/// <summary>
+		/// Starts the effects every feature has for an action, without waiting for them to finish.
+		/// </summary>
+		/// <remarks>
+		/// For a type that implements the store; an application dispatches through <see cref="IDispatcher"/> instead.
+		/// The dispatcher calls this once per action, after <see cref="Reduce"/> returned, with the AsyncLocal values
+		/// of the code that dispatched it and on its SynchronizationContext, if it had one. It may run while another
+		/// thread is in this method or already reducing a later action. Log an effect's failure here instead of
+		/// throwing it: a call posted to a SynchronizationContext has no caller to catch it.
+		/// </remarks>
+		public void StartEffects(IAction action);
 	}
 }
